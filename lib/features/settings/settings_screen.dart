@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../core/app_reset.dart';
@@ -9,6 +10,7 @@ import '../../Minigo/widgets/mini_widgets.dart';
 import '../identity/identity_service.dart';
 import '../onboarding/onboarding_screen.dart';
 import '../qr/qr_widgets.dart';
+import '../transfer/transfer_service.dart';
 import 'about_screen.dart';
 import 'privacy_screen.dart';
 import '../../Minigo/theme/mini_icons.dart';
@@ -24,13 +26,25 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   ThemeMode _themeMode = ThemeController.themeMode.value;
   String? _nickname;
-
-  static const _appVersion = 'MiniGo 1.1.0';
+  late final Future<PackageInfo> _packageInfo = PackageInfo.fromPlatform();
 
   @override
   void initState() {
     super.initState();
     _nickname = widget.identity.nickname;
+    ThemeController.themeMode.addListener(_syncThemeMode);
+  }
+
+  @override
+  void dispose() {
+    ThemeController.themeMode.removeListener(_syncThemeMode);
+    super.dispose();
+  }
+
+  /// Appearance can also be reset from Privacy & Security.
+  void _syncThemeMode() {
+    final mode = ThemeController.themeMode.value;
+    if (mode != _themeMode) setState(() => _themeMode = mode);
   }
 
   Future<void> _editNickname() async {
@@ -79,12 +93,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _confirmFullLocalReset() async {
+    // Same guard as the Privacy screen: the reset deletes the temp copies
+    // and resume state a running upload is reading from.
+    if (_blockedBySend()) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => const _ResetAppDialog(),
     );
     if (ok != true || !mounted) return;
+    if (_blockedBySend()) return;
     await AppReset.clearLocalDataAndRelaunchUi(userId: widget.identity.id);
+  }
+
+  bool _blockedBySend() {
+    if (!TransferService.isSendInFlight) return false;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('A send is in progress. Try again once it finishes.'),
+      ),
+    );
+    return true;
   }
 
   @override
@@ -92,9 +120,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final c = context.mini;
     return Scaffold(
       backgroundColor: c.paper,
+      // Scrolls beneath the shell's glass nav, whose height arrives as
+      // MediaQuery bottom padding.
       body: SafeArea(
+        bottom: false,
         child: ListView(
-          padding: const EdgeInsets.only(bottom: 28),
+          padding: EdgeInsets.only(
+              bottom: 28 + MediaQuery.paddingOf(context).bottom),
           children: [
             // Header
             Padding(
@@ -173,7 +205,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     await Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => OnboardingScreen(
-                          onComplete: () => Navigator.of(context).pop(),
+                          // maybePop: never removes the shell's root route.
+                          onComplete: () => Navigator.of(context).maybePop(),
                         ),
                       ),
                     );
@@ -191,7 +224,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   label: 'Privacy & Security',
                   sub: 'Encryption, data collection & your rights',
                   onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const PrivacyScreen()),
+                    MaterialPageRoute(
+                      builder: (_) => PrivacyScreen(identity: widget.identity),
+                    ),
                   ),
                 ),
               ],
@@ -215,9 +250,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // Footer
             const SizedBox(height: 26),
             Center(
-              child: Text(
-                _appVersion,
-                style: MiniText.small.copyWith(color: c.inkFaint),
+              child: FutureBuilder<PackageInfo>(
+                future: _packageInfo,
+                builder: (context, snapshot) => Text(
+                  snapshot.hasData
+                      ? 'MiniGo ${snapshot.data!.version}'
+                      : 'MiniGo',
+                  style: MiniText.small.copyWith(color: c.inkFaint),
+                ),
               ),
             ),
           ],
